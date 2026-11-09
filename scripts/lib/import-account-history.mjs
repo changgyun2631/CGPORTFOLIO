@@ -30,7 +30,8 @@ export function parseAccountHistoryTotals(decodedTexts) {
     if (depositIndex < 0 || withdrawalIndex < 0) throw new Error("계좌수익률 CSV에서 입금·출금 열을 찾지 못했습니다.");
 
     for (const row of rows.slice(headerIndex + 1)) {
-      const date = row[dateIndex]?.trim();
+      // 최근 내려받은 CSV는 날짜를 2025/12/31로 준다. 원장 표기(2025-12-31)로 맞춘다.
+      const date = row[dateIndex]?.trim().replace(/\//g, "-");
       const totalKrw = parseNumber(row[totalIndex]);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || totalKrw <= 0) continue;
       const previous = totals.get(date) ?? { totalKrw: 0, depositKrw: 0, withdrawalKrw: 0 };
@@ -73,8 +74,10 @@ export function buildAccountHistorySnapshots(totals, { fxHistory, existingSnapsh
   // 시각까지 포함해 키를 잡는다. 날짜로만 묶으면 cron이 하루에 여러 번 남긴
   // 기록이 하나로 뭉개져서, 가져오기를 돌릴 때마다 당일 세부 추이가 사라졌다.
   // 같은 CSV를 다시 넣는 경우는 at이 똑같이 만들어지므로 그대로 덮어쓴다.
+  // 같은 시각이면 방금 읽은 CSV 값이 이긴다. 계좌를 추가한 뒤 다시 넣으면 같은 날짜의
+  // 합계가 달라지는데, 기존 값이 이기면 새 계좌가 합계에 반영되지 않는다.
   for (const snapshot of existingSnapshots) {
-    merged.set(snapshot.at, snapshot);
+    if (!merged.has(snapshot.at)) merged.set(snapshot.at, snapshot);
   }
 
   // 계좌수익률 CSV가 끝난 뒤의 실제 외부 입출금만 이어 붙인다. 과거 구간은 CSV의

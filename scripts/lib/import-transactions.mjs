@@ -41,7 +41,8 @@ const ROWS_PER_RECORD = 3;
 const KST = "+09:00";
 
 function findColumn(headerRow, name) {
-  return headerRow.findIndex((cell) => String(cell).trim() === name);
+  // 최근 내려받은 CSV는 일부 헤더 앞에 엑셀식 문자열 표시(')가 붙는다("'거래단가/환율").
+  return headerRow.findIndex((cell) => String(cell).trim().replace(/^'/, "") === name);
 }
 
 function requireColumn(headerRow, name) {
@@ -99,7 +100,8 @@ function readRecords(rows) {
   const records = [];
   for (let i = headerIndex + ROWS_PER_RECORD; i + ROWS_PER_RECORD - 1 < rows.length; i += ROWS_PER_RECORD) {
     const [amountRow, balanceRow, foreignRow] = rows.slice(i, i + ROWS_PER_RECORD);
-    const date = cell(amountRow, at.date);
+    // 최근 내려받은 CSV는 날짜를 2026/01/02로 준다. 원장 표기(2026-01-02)로 맞춘다.
+    const date = cell(amountRow, at.date).replace(/\//g, "-");
     if (date === "") continue; // 파일 끝의 빈 줄
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       throw new Error(`${i + 1}번째 줄에서 거래일자를 찾지 못했습니다 — 한 거래가 세 줄이라는 전제가 깨졌습니다.`);
