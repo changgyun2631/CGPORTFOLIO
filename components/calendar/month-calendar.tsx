@@ -55,16 +55,20 @@ export function MonthCalendar({
 }) {
   const [month, setMonth] = useState(monthOf(today));
   const [selected, setSelected] = useState<string | null>(null);
+  // 주요 기업(ew-) 일정은 양이 많아 기본으로 숨기고, 버튼으로 켠다.
+  const [showWatch, setShowWatch] = useState(false);
   const logoSet = new Set(logos);
+  const visibleEvents = showWatch ? events : events.filter((event) => !isWatch(event));
 
   const eventsByDate = new Map<string, CalendarEvent[]>();
-  for (const event of events) eventsByDate.set(event.date, [...(eventsByDate.get(event.date) ?? []), event]);
+  for (const event of visibleEvents) eventsByDate.set(event.date, [...(eventsByDate.get(event.date) ?? []), event]);
 
   const [year, mon] = month.split("-").map(Number);
   const lastDay = new Date(Date.UTC(year, mon, 0)).getUTCDate();
   const lead = (new Date(Date.UTC(year, mon - 1, 1)).getUTCDay() + 6) % 7;
-  const monthEvents = events.filter((event) => event.date.startsWith(month));
+  const monthEvents = visibleEvents.filter((event) => event.date.startsWith(month));
   const countOf = (kind: CalendarEvent["kind"]) => monthEvents.filter((event) => event.kind === kind).length;
+  const watchCount = events.filter((event) => isWatch(event) && event.date.startsWith(month)).length;
 
   return (
     <div className="space-y-5">
@@ -91,13 +95,27 @@ export function MonthCalendar({
             </button>
           ) : null}
         </div>
-        <p className="text-sm text-muted">
-          이달 일정 {monthEvents.length}건
-          {(["earnings", "macro", "dividend", "personal"] as const)
-            .filter((kind) => countOf(kind) > 0)
-            .map((kind) => ` · ${kindLabel[kind]} ${countOf(kind)}`)
-            .join("")}
-        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-sm text-muted">
+            이달 일정 {monthEvents.length}건
+            {(["earnings", "macro", "dividend", "personal"] as const)
+              .filter((kind) => countOf(kind) > 0)
+              .map((kind) => ` · ${kindLabel[kind]} ${countOf(kind)}`)
+              .join("")}
+          </p>
+          {watchCount > 0 ? (
+            <button
+              type="button"
+              aria-pressed={showWatch}
+              onClick={() => setShowWatch(!showWatch)}
+              className={`rounded-lg border px-2.5 py-1 text-xs transition-colors ${
+                showWatch ? "border-text text-text" : "border-line text-muted hover:border-line-strong hover:text-text"
+              }`}
+            >
+              주요 기업 {showWatch ? "숨기기" : "보기"} ({watchCount})
+            </button>
+          ) : null}
+        </div>
       </div>
 
       <div>
