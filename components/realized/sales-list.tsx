@@ -1,23 +1,27 @@
 import Link from "next/link";
+import { Fragment } from "react";
 
 import type { RealizedSale } from "@/lib/domain/realized-tax";
-import { moneySigned, percentSigned, price, shares as sharesLabel } from "@/lib/format";
+import { percentSigned, price, shares as sharesLabel } from "@/lib/format";
 
-/** 달러 부호 금액: "-$4,775.12" */
-function usdSigned(value: number) {
-  const sign = value > 0 ? "+" : value < 0 ? "-" : "";
-  return `${sign}${price(Math.abs(value), "USD")}`;
-}
+const krw = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 0, signDisplay: "exceptZero" });
+const rate = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 0 });
 
-function rateLabel(value: number) {
-  return new Intl.NumberFormat("ko-KR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
+/** 원화 부호 금액(단위 생략 — 열 머리에 "원"을 적는다) */
+function won(value: number) {
+  return krw.format(Math.round(value));
 }
 
 function tone(value: number) {
   return value > 0 ? "text-up" : value < 0 ? "text-down" : "text-muted";
 }
 
-type Group = { key: string; label: string; href?: string; sub?: string; totalKrw: number; sales: RealizedSale[] };
+/** "키움 일반(메인)" → "메인", "키움 일반(2)" → "2" — 좁은 열에 맞춘 계좌 표기 */
+function accountShort(name: string) {
+  return name.match(/\(([^)]+)\)\s*$/)?.[1] ?? name;
+}
+
+type Group = { key: string; label: string; sub?: string; totalKrw: number; sales: RealizedSale[] };
 
 function groupSales(sales: RealizedSale[], by: "date" | "symbol"): Group[] {
   const groups = new Map<string, Group>();
@@ -25,7 +29,7 @@ function groupSales(sales: RealizedSale[], by: "date" | "symbol"): Group[] {
     const key = by === "date" ? sale.date : sale.symbolId;
     const group = groups.get(key) ?? {
       key,
-      label: by === "date" ? sale.date : sale.symbolId,
+      label: key,
       sub: by === "symbol" ? sale.name : undefined,
       totalKrw: 0,
       sales: [],
@@ -35,59 +39,16 @@ function groupSales(sales: RealizedSale[], by: "date" | "symbol"): Group[] {
     groups.set(key, group);
   }
   const list = [...groups.values()];
-  // 날짜는 최신순, 종목은 손익이 큰 손실부터 보이게(왜 깎였는지 먼저 본다).
+  // 날짜는 최신순, 종목은 손실이 큰 것부터(왜 깎였는지 먼저 본다).
   return by === "date" ? list.sort((a, b) => b.key.localeCompare(a.key)) : list.sort((a, b) => a.totalKrw - b.totalKrw);
 }
 
-function SaleRow({ sale, showDate, showSymbol }: { sale: RealizedSale; showDate: boolean; showSymbol: boolean }) {
-  const isUsd = sale.currency === "USD";
-  return (
-    <li className="px-4 py-3 text-[13px]">
-      <div className="flex items-baseline gap-2">
-        {showDate ? <span className="tnum shrink-0 text-faint">{sale.date}</span> : null}
-        {showSymbol ? (
-          <>
-            <Link href={`/symbols/${encodeURIComponent(sale.symbolId)}`} className="shrink-0 font-bold tracking-tight hover:underline">
-              {sale.symbolId}
-            </Link>
-            <span className="min-w-0 truncate text-faint">{sale.name}</span>
-          </>
-        ) : null}
-        <span className="shrink-0 rounded border border-line px-1.5 py-0.5 text-[10px] text-faint">{sale.accountName}</span>
-        <span className={`tnum ml-auto shrink-0 font-semibold ${tone(sale.realizedKrw)}`}>{moneySigned(sale.realizedKrw)}</span>
-      </div>
-
-      <div className="tnum mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[12px] text-muted">
-        <span>
-          {sharesLabel(sale.shares)}주 × 매도 {price(sale.sellPrice, sale.currency)}
-        </span>
-        <span>평단 {price(sale.averageCost, sale.currency)}</span>
-        <span className={tone(sale.realized)}>
-          {isUsd ? usdSigned(sale.realized) : moneySigned(sale.realized)} ({percentSigned(sale.returnPercent)})
-        </span>
-        {sale.fee > 0 ? <span className="text-faint">수수료 {price(sale.fee, sale.currency)}</span> : null}
-      </div>
-
-      {isUsd ? (
-        <div className="tnum mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-faint">
-          <span>
-            환율 매수평균 {rateLabel(sale.buyRate)} → 매도 {rateLabel(sale.sellRate)}
-          </span>
-          <span>
-            가격 손익 <span className={tone(sale.priceEffectKrw)}>{moneySigned(sale.priceEffectKrw)}</span>
-          </span>
-          <span>
-            환율 손익 <span className={tone(sale.fxEffectKrw)}>{moneySigned(sale.fxEffectKrw)}</span>
-          </span>
-        </div>
-      ) : null}
-    </li>
-  );
-}
+const th = "px-3 py-2 text-right font-medium whitespace-nowrap";
+const td = "px-3 py-2 text-right whitespace-nowrap";
 
 /**
- * 매도 한 건씩. 날짜별 또는 종목별로 묶어 소계를 달고, 각 건에 수량·매도가·
- * 평단·달러 손익·환율(매수평균→매도)·가격/환율 손익을 보여준다.
+ * 매도 한 건씩 표로. 날짜별 또는 종목별로 묶어 소계 줄을 달고, 각 건에
+ * 수량·매도가·평단·수익률·환율(매수평균→매도)·가격/환율 손익·원화 손익을 둔다.
  */
 export function SalesList({
   sales,
@@ -96,10 +57,11 @@ export function SalesList({
 }: {
   sales: RealizedSale[];
   groupBy: "date" | "symbol";
-  /** 묶음 전환 링크에 붙일 쿼리(연도·종목 필터를 유지) */
+  /** 묶음 전환 링크(연도·종목 필터를 유지) */
   baseHref: (groupBy: "date" | "symbol") => string;
 }) {
   const groups = groupSales(sales, groupBy);
+  const firstCol = groupBy === "date" ? "종목" : "날짜";
 
   return (
     <div className="space-y-3">
@@ -119,21 +81,70 @@ export function SalesList({
         ))}
       </div>
 
-      {groups.map((group) => (
-        <section key={group.key} className="overflow-hidden rounded-2xl border border-line bg-surface">
-          <header className="flex items-baseline gap-2 border-b border-line bg-surface-hover px-4 py-2 text-[12px]">
-            <span className="tnum font-bold">{group.label}</span>
-            {group.sub ? <span className="min-w-0 truncate text-faint">{group.sub}</span> : null}
-            <span className="text-faint">{group.sales.length}건</span>
-            <span className={`tnum ml-auto font-semibold ${tone(group.totalKrw)}`}>{moneySigned(group.totalKrw)}</span>
-          </header>
-          <ul className="divide-y divide-line">
-            {group.sales.map((sale) => (
-              <SaleRow key={sale.id} sale={sale} showDate={groupBy === "symbol"} showSymbol={groupBy === "date"} />
+      <div className="overflow-x-auto rounded-2xl border border-line bg-surface">
+        <table className="tnum w-full min-w-[920px] border-collapse text-[13px]">
+          <thead className="border-b border-line text-[11px] text-faint">
+            <tr>
+              <th className="px-3 py-2 text-left font-medium">{firstCol}</th>
+              <th className="px-3 py-2 text-left font-medium">계좌</th>
+              <th className={th}>수량</th>
+              <th className={th}>매도가</th>
+              <th className={th}>평단</th>
+              <th className={th}>수익률</th>
+              <th className={th}>환율 매수→매도</th>
+              <th className={th}>가격 손익</th>
+              <th className={th}>환율 손익</th>
+              <th className={`${th} text-text`}>실현손익(원)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {groups.map((group) => (
+              <Fragment key={group.key}>
+                <tr className="border-t border-line bg-surface-hover">
+                  <td colSpan={9} className="px-3 py-2 text-[12px]">
+                    <span className="font-bold">{group.label}</span>
+                    {group.sub ? <span className="ml-2 text-faint">{group.sub}</span> : null}
+                    <span className="ml-2 text-faint">{group.sales.length}건</span>
+                  </td>
+                  <td className={`${td} text-[12px] font-bold ${tone(group.totalKrw)}`}>{won(group.totalKrw)}</td>
+                </tr>
+                {group.sales.map((sale) => {
+                  const isUsd = sale.currency === "USD";
+                  return (
+                    <tr key={sale.id} className="border-t border-line/60 hover:bg-surface-hover/50">
+                      <td className="px-3 py-2 text-left whitespace-nowrap">
+                        {groupBy === "date" ? (
+                          <Link href={`/symbols/${encodeURIComponent(sale.symbolId)}`} className="font-semibold hover:underline">
+                            {sale.symbolId}
+                            <span className="ml-1.5 font-normal text-faint">{sale.name}</span>
+                          </Link>
+                        ) : (
+                          <span className="text-muted">{sale.date}</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-left whitespace-nowrap text-faint" title={sale.accountName}>
+                        {accountShort(sale.accountName)}
+                      </td>
+                      <td className={td}>{sharesLabel(Number(sale.shares.toFixed(4)))}</td>
+                      <td className={td}>{price(sale.sellPrice, sale.currency)}</td>
+                      <td className={`${td} text-muted`}>{price(sale.averageCost, sale.currency)}</td>
+                      <td className={`${td} ${tone(sale.returnPercent)}`}>{percentSigned(sale.returnPercent, 1)}</td>
+                      <td className={`${td} text-muted`}>
+                        {isUsd ? `${rate.format(sale.buyRate)} → ${rate.format(sale.sellRate)}` : "—"}
+                      </td>
+                      <td className={`${td} ${tone(sale.priceEffectKrw)}`}>{won(sale.priceEffectKrw)}</td>
+                      <td className={`${td} ${isUsd ? tone(sale.fxEffectKrw) : "text-faint"}`}>
+                        {isUsd ? won(sale.fxEffectKrw) : "—"}
+                      </td>
+                      <td className={`${td} font-semibold ${tone(sale.realizedKrw)}`}>{won(sale.realizedKrw)}</td>
+                    </tr>
+                  );
+                })}
+              </Fragment>
             ))}
-          </ul>
-        </section>
-      ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
