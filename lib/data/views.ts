@@ -163,17 +163,15 @@ export const loadChartTrades = cache(async () => {
   const symbolById = new Map(symbols.map((s) => [s.id, s]));
   // annotateTradesWithRealized는 이체·분할을 포함한 전체 원장을 넣어야 평단이
   // 정확하다 — 여기서 미리 걸러내면 그 뒤의 매도 실현손익이 틀어진다.
-  const realizedById = new Map(annotateTradesWithRealized(transactions).map((a) => [a.id, a.realized]));
+  // 원화 실현손익은 실현손익 화면과 같은 기준(취득가 매수일 환율, 양도가 매도일 환율)이다.
+  const rateFor = (tx: { symbolId: string; at: string }) =>
+    symbolById.get(tx.symbolId)?.currency === "USD" ? fxRateAt(tx.at.slice(0, 10)) : 1;
+  const realizedKrwById = new Map(annotateTradesWithRealized(transactions, rateFor).map((a) => [a.id, a.realizedKrw ?? 0]));
 
   return transactions
     .filter((tx) => (tx.action ?? "trade") === "trade")
     .sort((a, b) => a.at.localeCompare(b.at))
-    .map(({ id, at, side, symbolId, shares, price }) => {
-      const currency = symbolById.get(symbolId)?.currency ?? "KRW";
-      const realized = realizedById.get(id) ?? 0;
-      const realizedKrw = currency === "USD" ? realized * fxRateAt(at) : realized;
-      return { at, side, symbolId, shares, price, realizedKrw };
-    });
+    .map(({ id, at, side, symbolId, shares, price }) => ({ at, side, symbolId, shares, price, realizedKrw: realizedKrwById.get(id) ?? 0 }));
 });
 
 /** 연도별 실현손익과 해외주식 양도소득세 추정. */
@@ -181,7 +179,11 @@ export const loadRealizedByYear = cache(async () => {
   const { transactions, symbols, accounts, fxRateAt } = await loadPortfolio();
   // 이체·분할까지 포함한 전체 원장을 넣어야 평단이 정확하다(loadChartTrades와 같은 이유).
   const feeById = new Map(transactions.map((tx) => [tx.id, tx.fee ?? 0]));
-  const trades = annotateTradesWithRealized(transactions).map((trade) => ({
+  // 양도세 기준: 취득가는 매수일 환율, 양도가는 매도일 환율로 원화 환산한다.
+  const currencyById = new Map(symbols.map((s) => [s.id, s.currency]));
+  const rateFor = (tx: { symbolId: string; at: string }) =>
+    currencyById.get(tx.symbolId) === "USD" ? fxRateAt(tx.at.slice(0, 10)) : 1;
+  const trades = annotateTradesWithRealized(transactions, rateFor).map((trade) => ({
     ...trade,
     fee: feeById.get(trade.id) ?? 0,
   }));
@@ -256,8 +258,8 @@ export const loadSymbolDetail = cache(async (symbolId: string) => {
   // 재생해야 매도 실현손익이 정확하다. 화면(매매 내역·차트 타점)엔 일반
   // 매매만 보여준다.
   const symbolTransactions = portfolio.transactions.filter((tx) => tx.symbolId === symbolId);
-  const realizedById = new Map(annotateTradesWithRealized(symbolTransactions).map((a) => [a.id, a.realized]));
-  const toKrwAt = (amount: number, at: string) => (symbol.currency === "USD" ? amount * portfolio.fxRateAt(at) : amount);
+  const rateFor = (tx: { at: string }) => (symbol.currency === "USD" ? portfolio.fxRateAt(tx.at.slice(0, 10)) : 1);
+  const realizedKrwById = new Map(annotateTradesWithRealized(symbolTransactions, rateFor).map((a) => [a.id, a.realizedKrw ?? 0]));
 
   const trades = symbolTransactions
     .filter((tx) => (tx.action ?? "trade") === "trade")
@@ -265,7 +267,7 @@ export const loadSymbolDetail = cache(async (symbolId: string) => {
     .map((tx) => ({
       ...tx,
       accountName: accountById.get(tx.accountId)?.name ?? tx.accountId,
-      realizedKrw: toKrwAt(realizedById.get(tx.id) ?? 0, tx.at),
+      realizedKrw: realizedKrwById.get(tx.id) ?? 0,
     }));
 
   const payments = portfolio.dividends

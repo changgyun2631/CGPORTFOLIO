@@ -185,8 +185,8 @@ export default async function RealizedPage({ searchParams }: { searchParams: Pro
         <h3 className="text-[13px] font-semibold">이 숫자를 그대로 신고에 쓰지 마세요</h3>
         <ul className="mt-2 space-y-1.5 text-[12px] leading-5 text-muted">
           <li>
-            · 세법은 양도가액과 취득가액을 <b>각각 그 결제일 환율</b>로 환산해 차익을 냅니다. 여기서는 종목 통화 기준 차익을 구한 뒤
-            매도일 환율로만 환산하므로, 보유 기간의 환율 변동만큼 차이가 납니다.
+            · 세법처럼 취득가는 매수일 환율, 양도가는 매도일 환율로 환산합니다. 다만 이동평균법이라 매수 로트별 환율이 아니라
+            평균 원화 원가를 쓰고, 환율도 결제일 매매기준율이 아닌 일별 종가라 증권사 수치와 조금 다를 수 있습니다.
           </li>
           <li>· 기본공제 {money(OVERSEAS_ANNUAL_DEDUCTION_KRW)}·세율 {percent(OVERSEAS_TAX_RATE * 100)}는 코드에 고정된 값입니다. 세법이 바뀌면 같이 고쳐야 합니다.</li>
           <li>· 증권사에서 제공하는 양도소득세 계산 내역과 대조해 보시고, 실제 신고는 그쪽 수치를 기준으로 하세요.</li>

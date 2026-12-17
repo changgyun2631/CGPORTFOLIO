@@ -9,9 +9,10 @@ import type { Account, Symbol } from "./types";
  *
  * **이 값은 신고용이 아니라 참고용 추정이다.** 실제 세법과 다음 두 가지가 다르다.
  *  1. 세법은 양도가액과 취득가액을 각각 그 결제일 기준환율로 환산해 차익을 낸다.
- *     여기서는 종목 통화 기준 차익을 구한 뒤 매도일 환율 하나로만 환산하므로,
- *     보유 기간 동안의 환율 변동만큼 차이가 난다(이동평균법이라 취득 시점
- *     환율을 로트별로 갖고 있지 않아서 더 정확히는 못 낸다).
+ *     여기서는 취득가를 매수일 환율로 쌓은 이동평균 원화 원가로, 양도가를
+ *     매도일 환율로 환산한다(`realizedKrw`). 로트별 환율이 아니라 평균이고,
+ *     환율도 결제일 매매기준율이 아니라 일별 종가라 증권사와 조금 다르다.
+ *     (키움 해외주식 기간별 실현손익 화면 2153과 연간 합계를 대조해 확인했다.)
  *  2. 기본공제·세율은 아래 상수로 고정돼 있다. 세법이 바뀌면 여기를 고쳐야 한다.
  */
 
@@ -34,6 +35,11 @@ export type RealizedTrade = {
   symbolId: string;
   /** 종목 통화 기준 실현손익(수수료 반영) */
   realized: number;
+  /**
+   * 매수일 환율로 취득가를, 매도일 환율로 양도가를 환산한 원화 실현손익.
+   * 있으면 이 값을 그대로 쓰고, 없으면 `realized`를 매도일 환율로 환산한다.
+   */
+  realizedKrw?: number;
   /** 그 매도에서 뺀 수수료(종목 통화 기준). 증권사 화면과 대조할 때 쓴다. */
   fee?: number;
 };
@@ -100,13 +106,13 @@ export function summarizeRealizedByYear(input: {
 
   for (const trade of trades) {
     // 매수 거래는 실현손익이 0으로 들어온다 — 집계에서 빼야 "매도 몇 건"이 맞는다.
-    if (trade.realized === 0) continue;
+    if (trade.realized === 0 && !trade.realizedKrw) continue;
     const symbol = symbolById.get(trade.symbolId);
     if (!symbol) continue;
 
     const year = taxYearOf(trade.at);
     const rate = symbol.currency === "USD" ? fxRateAt(trade.at.slice(0, 10)) : 1;
-    const realizedKrw = trade.realized * rate;
+    const realizedKrw = trade.realizedKrw ?? trade.realized * rate;
     sellFeeKrwByYear.set(year, (sellFeeKrwByYear.get(year) ?? 0) + (trade.fee ?? 0) * rate);
 
     const bucket: RealizedBucket = accountById.get(trade.accountId)?.taxDeferred

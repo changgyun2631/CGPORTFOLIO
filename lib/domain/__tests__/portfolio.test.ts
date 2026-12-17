@@ -49,10 +49,11 @@ describe("buildPositions", () => {
   });
 
   it("전량 매도 후 재매수하면 새 평단으로 다시 시작한다", () => {
+    // 시간 순서가 있는 세 거래다 — 같은 시각이면 재생 순서 규칙(orderForReplay)이 따로 정한다.
     const [position] = buildPositions([
-      tx({ id: "1", side: "buy", shares: 10, price: 100 }),
-      tx({ id: "2", side: "sell", shares: 10, price: 150 }),
-      tx({ id: "3", side: "buy", shares: 5, price: 300 }),
+      tx({ id: "1", at: "2024-01-01T00:00:00+09:00", side: "buy", shares: 10, price: 100 }),
+      tx({ id: "2", at: "2024-01-02T00:00:00+09:00", side: "sell", shares: 10, price: 150 }),
+      tx({ id: "3", at: "2024-01-03T00:00:00+09:00", side: "buy", shares: 5, price: 300 }),
     ]);
     expect(position.shares).toBe(5);
     expect(position.averagePrice).toBe(300);
@@ -302,6 +303,68 @@ describe("buildCashFlowLedger", () => {
     expect(ledger[1].bucketCurrency).toBe("USD");
     expect(ledger[1].balanceBefore).toBe(0);
     expect(ledger[1].balanceAfter).toBe(50);
+  });
+});
+
+describe("같은 시각 거래의 재생 순서", () => {
+  const day1 = "2026-11-01T10:00:00+09:00";
+  const day2 = "2026-12-08T10:17:52+09:00";
+
+  it("보유로 감당되는 같은 시각 매도는 재매수보다 먼저 처리한다(손실 확정 후 재매수)", () => {
+    const transactions = [
+      tx({ id: "1", at: day1, side: "buy", shares: 10, price: 200 }),
+      // 증권사 정산 배치라 같은 시각 — 재매수가 먼저 접히면 평단이 내려가 손실이 줄어 보인다.
+      tx({ id: "3", at: day2, side: "buy", shares: 10, price: 150 }),
+      tx({ id: "2", at: day2, side: "sell", shares: 10, price: 150 }),
+    ];
+    const sell = annotateTradesWithRealized(transactions).find((a) => a.id === "2")!;
+    expect(sell.realized).toBeCloseTo((150 - 200) * 10);
+    const [position] = buildPositions(transactions);
+    expect(position.shares).toBe(10);
+    expect(position.averagePrice).toBeCloseTo(150);
+  });
+
+  it("보유가 모자라면 같은 시각 매수를 먼저 처리한다(당일 매수·매도)", () => {
+    const transactions = [
+      tx({ id: "1", at: day1, side: "buy", shares: 2, price: 100 }),
+      tx({ id: "3", at: day2, side: "sell", shares: 5, price: 130 }),
+      tx({ id: "2", at: day2, side: "buy", shares: 3, price: 120 }),
+    ];
+    const sell = annotateTradesWithRealized(transactions).find((a) => a.id === "3")!;
+    // 평단 (200+360)/5 = 112 → (130-112)*5 = 90. 매도를 먼저 접으면 2주만 팔려 원가가 잘린다.
+    expect(sell.realized).toBeCloseTo(90);
+    expect(buildPositions(transactions)[0].shares).toBeCloseTo(0);
+  });
+});
+
+describe("원화 실현손익(매수일 환율 원가)", () => {
+  const rates: Record<string, number> = { "2026-07-01": 1500, "2026-08-01": 1400, "2026-12-01": 1300 };
+  const rateFor = (t: Transaction) => rates[t.at.slice(0, 10)];
+
+  it("취득가는 매수일 환율, 양도가는 매도일 환율로 환산한다", () => {
+    const transactions = [
+      tx({ id: "1", at: "2026-07-01T10:00:00+09:00", side: "buy", shares: 10, price: 100 }),
+      tx({ id: "2", at: "2026-12-01T10:00:00+09:00", side: "sell", shares: 10, price: 100 }),
+    ];
+    const sell = annotateTradesWithRealized(transactions, rateFor).find((a) => a.id === "2")!;
+    expect(sell.realized).toBeCloseTo(0); // 달러로는 본전
+    expect(sell.realizedKrw).toBeCloseTo(1000 * 1300 - 1000 * 1500); // 환율 하락만큼 원화 손실
+  });
+
+  it("일부 매도는 원화 원가를 판 수량 비율만큼 덜어낸다", () => {
+    const transactions = [
+      tx({ id: "1", at: "2026-07-01T10:00:00+09:00", side: "buy", shares: 10, price: 100 }), // 1,500,000원
+      tx({ id: "2", at: "2026-08-01T10:00:00+09:00", side: "buy", shares: 10, price: 100 }), // 1,400,000원
+      tx({ id: "3", at: "2026-12-01T10:00:00+09:00", side: "sell", shares: 5, price: 120 }),
+    ];
+    const sell = annotateTradesWithRealized(transactions, rateFor).find((a) => a.id === "3")!;
+    // 양도가 600$×1300 = 780,000 / 취득가 2,900,000 × 5/20 = 725,000
+    expect(sell.realizedKrw).toBeCloseTo(55_000);
+  });
+
+  it("환율을 넘기지 않으면 realizedKrw를 채우지 않는다", () => {
+    const [buy] = annotateTradesWithRealized([tx({ id: "1", side: "buy" })]);
+    expect(buy.realizedKrw).toBeUndefined();
   });
 });
 

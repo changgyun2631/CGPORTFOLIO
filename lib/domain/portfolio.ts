@@ -27,6 +27,12 @@ export type Position = {
   costBasis: number;
   /** 심볼 통화 기준 누적 실현손익 */
   realized: number;
+  /**
+   * 남아있는 매입원가를 **매수일 환율**로 원화 환산해 쌓은 값. 양도세처럼
+   * 취득가는 매수일 환율, 양도가는 매도일 환율로 따져야 할 때 쓴다.
+   * 환율을 넘기지 않고 재생하면 비어 있다.
+   */
+  costBasisKrw?: number;
   /** 증권사 현재잔고에서 가져온 예상 매도수수료율 */
   estimatedExitFeeRate?: number;
   basisAt?: string;
@@ -97,13 +103,17 @@ const EPSILON = 1e-9;
  * 같이 쓴다 — 이동평균·실현손익 계산 규칙이 두 곳에 따로 있으면 한쪽만 고치고
  * 잊어버리는 사고가 난다.
  *
+ * `rate`는 그 거래일의 원화 환율(원화 종목이면 1)이다. 넘기면 원화 원가
+ * (`costBasisKrw`)도 같이 굴려서 매수일 환율 기준 원화 실현손익을 낸다.
+ *
  * @returns 일반 매매(`action: "trade"`)면 그 거래 하나의 실현손익(종목 통화
- *   기준, 매수는 항상 0), 이체·분할이면 `null`(화면에 매매 타점으로 안 보여줄
- *   거래라는 뜻).
+ *   기준과 원화 기준, 매수는 항상 0), 이체·분할이면 `null`(화면에 매매
+ *   타점으로 안 보여줄 거래라는 뜻).
  */
-function stepPosition(position: Position, tx: Transaction): number | null {
+function stepPosition(position: Position, tx: Transaction, rate = 1): { realized: number; realizedKrw: number } | null {
   const fee = tx.fee ?? 0;
   const action = tx.action ?? "trade";
+  const costKrw = position.costBasisKrw ?? 0;
 
   if (action === "split") {
     const ratio = tx.splitRatio ?? 1;
@@ -116,30 +126,92 @@ function stepPosition(position: Position, tx: Transaction): number | null {
 
   if (tx.side === "buy") {
     position.costBasis += tx.shares * tx.price + fee;
+    position.costBasisKrw = costKrw + (tx.shares * tx.price + fee) * rate;
     position.shares += tx.shares;
     position.averagePrice = position.shares > EPSILON ? position.costBasis / position.shares : 0;
-    return action === "trade" ? 0 : null;
+    return action === "trade" ? { realized: 0, realizedKrw: 0 } : null;
   }
 
   // 보유수량보다 많이 팔 수는 없다. 데이터가 어긋나면 보유분까지만 처리한다.
   const sold = Math.min(tx.shares, position.shares);
   const costOut = position.averagePrice * sold;
+  // 원화 원가는 판 수량 비율만큼 덜어낸다(이동평균이라 로트 구분이 없다).
+  const costOutKrw = position.shares > EPSILON ? costKrw * (sold / position.shares) : 0;
   const realized = sold * tx.price - costOut - fee;
+  const realizedKrw = (sold * tx.price - fee) * rate - costOutKrw;
   if (action === "trade") position.realized += realized;
   position.shares -= sold;
   position.costBasis = Math.max(position.costBasis - costOut, 0);
+  position.costBasisKrw = Math.max(costKrw - costOutKrw, 0);
   if (position.shares <= EPSILON) {
     position.shares = 0;
     position.costBasis = 0;
+    position.costBasisKrw = 0;
     position.averagePrice = 0;
   }
-  return action === "trade" ? realized : null;
+  return action === "trade" ? { realized, realizedKrw } : null;
+}
+
+/**
+ * 원장을 재생할 순서로 늘어놓는다. 기본은 시각순이다.
+ *
+ * 문제는 **같은 시각**이다. 키움 거래내역 CSV의 `처리시간`은 그날 정산 배치
+ * 시각이라 하루치 거래가 전부 같은 값을 갖고, 진짜 체결 순서를 알 수 없다.
+ * 그래서 계좌×종목별로 같은 시각 묶음마다 이렇게 정한다.
+ *
+ *  - 그 시점 보유수량으로 그 묶음의 매도를 다 감당할 수 있으면 **매도 먼저**.
+ *    "손실 확정 후 같은 날 재매수"를 매수 먼저 접으면 재매수 단가가 평단을
+ *    끌어내려 실제 손실이 줄어 보인다(증권사 실현손익 화면과 대조해 확인).
+ *  - 감당할 수 없으면 **매수 먼저**. 그날 사서 그날 판 경우인데, 매도를 먼저
+ *    접으면 판 수량이 보유보다 많아져 원가가 잘린다(키움2 실데이터 5건).
+ *  - 분할이 끼어 있으면 원래 순서를 건드리지 않는다.
+ */
+export function orderForReplay(transactions: Transaction[]): Transaction[] {
+  const sorted = [...transactions].sort((a, b) => a.at.localeCompare(b.at));
+  const held = new Map<string, number>();
+  const result: Transaction[] = [];
+
+  for (let start = 0; start < sorted.length; ) {
+    let end = start;
+    while (end < sorted.length && sorted[end].at === sorted[start].at) end += 1;
+
+    const groups = new Map<string, Transaction[]>();
+    for (const tx of sorted.slice(start, end)) {
+      const key = `${tx.accountId}::${tx.symbolId}`;
+      groups.set(key, [...(groups.get(key) ?? []), tx]);
+    }
+
+    for (const [key, group] of groups) {
+      let shares = held.get(key) ?? 0;
+      const hasSplit = group.some((tx) => (tx.action ?? "trade") === "split");
+      const sellTotal = group.filter((tx) => tx.side === "sell").reduce((sum, tx) => sum + tx.shares, 0);
+      const sellFirst = shares + EPSILON >= sellTotal;
+      const rank = (tx: Transaction) => ((tx.side === "sell") === sellFirst ? 0 : 1);
+      const ordered = hasSplit ? group : [...group].sort((a, b) => rank(a) - rank(b));
+
+      for (const tx of ordered) {
+        if ((tx.action ?? "trade") === "split") {
+          const ratio = tx.splitRatio ?? 1;
+          if (Number.isFinite(ratio) && ratio > 0) shares *= ratio;
+        } else if (tx.side === "buy") {
+          shares += tx.shares;
+        } else {
+          shares = Math.max(shares - tx.shares, 0);
+        }
+        result.push(tx);
+      }
+      held.set(key, shares);
+    }
+    start = end;
+  }
+
+  return result;
 }
 
 /** 매수/매도를 시간순으로 훑어 계좌×종목 단위 포지션을 만든다. (이동평균법) */
 export function buildPositions(transactions: Transaction[]): Position[] {
   const byKey = new Map<string, Position>();
-  const ordered = [...transactions].sort((a, b) => a.at.localeCompare(b.at));
+  const ordered = orderForReplay(transactions);
 
   for (const tx of ordered) {
     const key = `${tx.accountId}::${tx.symbolId}`;
@@ -164,17 +236,29 @@ export type AnnotatedTrade = {
   price: number;
   /** 매도 시점 실현손익(종목 통화 기준, 수수료 포함). 매수 거래는 항상 0. */
   realized: number;
+  /**
+   * 원화 실현손익 — 양도가는 매도일 환율, 취득가는 매수일 환율(이동평균)로
+   * 환산했다. 증권사 해외주식 실현손익 화면·양도세와 같은 기준이다.
+   * `rateFor`를 넘겼을 때만 채워진다.
+   */
+  realizedKrw?: number;
 };
 
 /**
  * 일반 매매(이체·분할 제외) 거래마다 그 시점의 실현손익을 붙인다. 차트 타점
  * 툴팁에 "매도 평단·손익"을 보여주려는 용도 — `buildPositions`와 같은
- * `stepPosition`을 시간순으로 재생해서 만들므로 포지션 계산과 절대 어긋나지
- * 않는다.
+ * `stepPosition`을 같은 순서(`orderForReplay`)로 재생해서 만들므로 포지션
+ * 계산과 절대 어긋나지 않는다.
+ *
+ * `rateFor`(거래 → 그 거래일 원화 환율, 원화 종목은 1)를 넘기면 매수일 환율
+ * 기준 원화 실현손익(`realizedKrw`)도 같이 낸다.
  */
-export function annotateTradesWithRealized(transactions: Transaction[]): AnnotatedTrade[] {
+export function annotateTradesWithRealized(
+  transactions: Transaction[],
+  rateFor?: (tx: Transaction) => number,
+): AnnotatedTrade[] {
   const byKey = new Map<string, Position>();
-  const ordered = [...transactions].sort((a, b) => a.at.localeCompare(b.at));
+  const ordered = orderForReplay(transactions);
   const results: AnnotatedTrade[] = [];
 
   for (const tx of ordered) {
@@ -183,10 +267,10 @@ export function annotateTradesWithRealized(transactions: Transaction[]): Annotat
       byKey.get(key) ??
       ({ symbolId: tx.symbolId, accountId: tx.accountId, shares: 0, averagePrice: 0, costBasis: 0, realized: 0 } satisfies Position);
 
-    const realized = stepPosition(position, tx);
+    const step = stepPosition(position, tx, rateFor ? rateFor(tx) : 1);
     byKey.set(key, position);
 
-    if (realized !== null) {
+    if (step !== null) {
       results.push({
         id: tx.id,
         at: tx.at,
@@ -195,7 +279,8 @@ export function annotateTradesWithRealized(transactions: Transaction[]): Annotat
         side: tx.side,
         shares: tx.shares,
         price: tx.price,
-        realized,
+        realized: step.realized,
+        ...(rateFor ? { realizedKrw: step.realizedKrw } : {}),
       });
     }
   }
