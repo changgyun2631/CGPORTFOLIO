@@ -45,6 +45,113 @@ export type RealizedTrade = {
 };
 
 /**
+ * 매도 한 건이 왜 그 손익이 났는지 보여주기 위한 상세.
+ *
+ * 원화 실현손익 = 가격 손익(달러 손익 × 매도일 환율) + 환율 손익.
+ * 환율 손익은 원가를 매수일 환율로 쌓았기 때문에 생기는 차이로,
+ * 원가 × (매도일 환율 − 매수 평균 환율)과 같다.
+ */
+export type RealizedSale = {
+  id: string;
+  at: string;
+  /** 한국 기준 날짜(YYYY-MM-DD) */
+  date: string;
+  accountId: string;
+  accountName: string;
+  symbolId: string;
+  name: string;
+  currency: "KRW" | "USD";
+  bucket: RealizedBucket;
+  shares: number;
+  sellPrice: number;
+  /** 판 수량의 평균 매입단가(종목 통화, 매수 수수료 포함) */
+  averageCost: number;
+  /** 매도 수수료·세금(종목 통화) */
+  fee: number;
+  /** 종목 통화 기준 실현손익 */
+  realized: number;
+  /** 수익률(%) — 원가 대비 종목 통화 기준 */
+  returnPercent: number;
+  /** 매도일 환율. 원화 종목은 1 */
+  sellRate: number;
+  /** 판 수량의 매수 평균 환율(원화 원가 ÷ 원가). 원화 종목은 1 */
+  buyRate: number;
+  realizedKrw: number;
+  priceEffectKrw: number;
+  fxEffectKrw: number;
+};
+
+export type RealizedSaleInput = {
+  id: string;
+  at: string;
+  accountId: string;
+  symbolId: string;
+  side: "buy" | "sell";
+  price: number;
+  realized: number;
+  realizedKrw?: number;
+  sold?: number;
+  costOut?: number;
+  costOutKrw?: number;
+  rate?: number;
+  fee?: number;
+};
+
+/** 그 해 매도를 한 건씩 상세로 풀어 최신순으로 돌려준다. */
+export function listRealizedSales(input: {
+  trades: RealizedSaleInput[];
+  symbols: Symbol[];
+  accounts: Account[];
+  year: string;
+}): RealizedSale[] {
+  const { trades, symbols, accounts, year } = input;
+  const symbolById = new Map(symbols.map((symbol) => [symbol.id, symbol]));
+  const accountById = new Map(accounts.map((account) => [account.id, account]));
+  const sales: RealizedSale[] = [];
+
+  for (const trade of trades) {
+    if (trade.side !== "sell" || !trade.sold) continue;
+    if (taxYearOf(trade.at) !== year) continue;
+    const symbol = symbolById.get(trade.symbolId);
+    if (!symbol) continue;
+    const account = accountById.get(trade.accountId);
+
+    const shares = trade.sold;
+    const costOut = trade.costOut ?? 0;
+    const sellRate = symbol.currency === "USD" ? (trade.rate ?? 1) : 1;
+    const costOutKrw = trade.costOutKrw ?? costOut * sellRate;
+    const buyRate = symbol.currency === "USD" && costOut > 0 ? costOutKrw / costOut : 1;
+    const realizedKrw = trade.realizedKrw ?? trade.realized * sellRate;
+    const priceEffectKrw = trade.realized * sellRate;
+
+    sales.push({
+      id: trade.id,
+      at: trade.at,
+      date: new Date(Date.parse(trade.at) + KST_OFFSET_MS).toISOString().slice(0, 10),
+      accountId: trade.accountId,
+      accountName: account?.name ?? trade.accountId,
+      symbolId: trade.symbolId,
+      name: symbol.name,
+      currency: symbol.currency === "USD" ? "USD" : "KRW",
+      bucket: account?.taxDeferred ? "pension" : symbol.market === "US" ? "overseas" : "domestic",
+      shares,
+      sellPrice: trade.price,
+      averageCost: shares > 0 ? costOut / shares : 0,
+      fee: trade.fee ?? 0,
+      realized: trade.realized,
+      returnPercent: costOut > 0 ? (trade.realized / costOut) * 100 : 0,
+      sellRate,
+      buyRate,
+      realizedKrw,
+      priceEffectKrw,
+      fxEffectKrw: realizedKrw - priceEffectKrw,
+    });
+  }
+
+  return sales.sort((a, b) => b.at.localeCompare(a.at));
+}
+
+/**
  * 실현손익을 과세 성격으로 가른다.
  *  - `overseas`: 위탁 계좌의 해외주식 → 양도소득세 대상
  *  - `domestic`: 위탁 계좌의 국내상장 → 대주주가 아니면 비과세

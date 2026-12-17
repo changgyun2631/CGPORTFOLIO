@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { SalesList } from "@/components/realized/sales-list";
 import { Card, Empty, PageTitle, Section, Stat } from "@/components/ui/primitives";
-import { loadRealizedByYear } from "@/lib/data/views";
+import { loadRealizedByYear, loadRealizedSales } from "@/lib/data/views";
 import { OVERSEAS_ANNUAL_DEDUCTION_KRW, OVERSEAS_TAX_RATE } from "@/lib/domain/realized-tax";
 import { money, moneySigned, percent } from "@/lib/format";
 
@@ -11,7 +12,11 @@ export const metadata: Metadata = { title: "실현손익" };
 // 매매 내역이 CSV 가져오기로 갱신되므로 재빌드 없이 다음 요청에 바로 반영돼야 한다.
 export const dynamic = "force-dynamic";
 
-export default async function RealizedPage({ searchParams }: { searchParams: Promise<{ year?: string }> }) {
+export default async function RealizedPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ year?: string; symbol?: string; group?: string }>;
+}) {
   const [byYear, params] = await Promise.all([loadRealizedByYear(), searchParams]);
 
   if (byYear.length === 0) {
@@ -26,6 +31,19 @@ export default async function RealizedPage({ searchParams }: { searchParams: Pro
   const years = byYear.map((y) => y.year); // 최신 연도부터 정렬돼 있다.
   const year = params.year && years.includes(params.year) ? params.year : years[0];
   const selected = byYear.find((y) => y.year === year)!;
+
+  const allSales = await loadRealizedSales(year);
+  const symbolFilter = params.symbol && allSales.some((s) => s.symbolId === params.symbol) ? params.symbol : undefined;
+  const sales = symbolFilter ? allSales.filter((s) => s.symbolId === symbolFilter) : allSales;
+  const groupBy = params.group === "symbol" ? "symbol" : "date";
+  const salesHref = (opts: { group?: "date" | "symbol"; symbol?: string | null }) => {
+    const q = new URLSearchParams({ year });
+    const sym = opts.symbol === null ? undefined : (opts.symbol ?? symbolFilter);
+    if (sym) q.set("symbol", sym);
+    const g = opts.group ?? groupBy;
+    if (g === "symbol") q.set("group", "symbol");
+    return `/realized?${q.toString()}#sales`;
+  };
   const deductionUsedPercent =
     (Math.min(Math.max(selected.overseasRealizedKrw, 0), OVERSEAS_ANNUAL_DEDUCTION_KRW) / OVERSEAS_ANNUAL_DEDUCTION_KRW) * 100;
 
@@ -128,7 +146,11 @@ export default async function RealizedPage({ searchParams }: { searchParams: Pro
           <ul className="divide-y divide-line">
             {selected.lines.map((line) => (
               <li key={line.symbolId} className="flex items-center gap-3 px-4 py-3 text-[13px]">
-                <Link href={`/symbols/${encodeURIComponent(line.symbolId)}`} className="font-bold tracking-tight hover:underline">
+                <Link
+                  href={salesHref({ symbol: line.symbolId })}
+                  title="이 종목의 매도 내역 보기"
+                  className={`font-bold tracking-tight hover:underline ${line.symbolId === symbolFilter ? "text-accent" : ""}`}
+                >
                   {line.symbolId}
                 </Link>
                 <span className="min-w-0 flex-1 truncate text-faint">{line.name}</span>
@@ -144,6 +166,34 @@ export default async function RealizedPage({ searchParams }: { searchParams: Pro
           </ul>
         </Card>
       </Section>
+
+      <div id="sales" className="scroll-mt-20">
+        <Section
+          title={symbolFilter ? `매도 내역 · ${symbolFilter}` : "매도 내역"}
+          description={
+            <>
+              {sales.length}건 · 각 건의 매도가·평단·환율로 손익이 어떻게 났는지 보여줍니다.{" "}
+              {symbolFilter ? (
+                <Link href={salesHref({ symbol: null })} scroll={false} className="text-accent hover:underline">
+                  전체 보기
+                </Link>
+              ) : (
+                <span className="text-faint">위 종목별 목록에서 종목을 누르면 그 종목만 봅니다.</span>
+              )}
+            </>
+          }
+        >
+          {sales.length > 0 ? (
+            <SalesList sales={sales} groupBy={groupBy} baseHref={(g) => salesHref({ group: g })} />
+          ) : (
+            <Empty title="매도 기록이 없습니다" description="이 연도에는 매도가 없습니다." />
+          )}
+          <p className="mt-3 text-[11px] leading-4 text-faint">
+            원화 손익 = 가격 손익(달러 손익 × 매도일 환율) + 환율 손익(원가 × (매도 환율 − 매수 평균 환율)). 평단과 매수 평균
+            환율은 그 시점까지의 이동평균입니다.
+          </p>
+        </Section>
+      </div>
 
       <Section title="연도별 추이" description="합계는 국내·해외를 모두 더한 값이고, 양도세는 해외분에만 붙습니다.">
         <Card padded={false}>

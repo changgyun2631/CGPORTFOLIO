@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   OVERSEAS_ANNUAL_DEDUCTION_KRW,
   OVERSEAS_TAX_RATE,
+  listRealizedSales,
   summarizeRealizedByYear,
 } from "../realized-tax";
 import type { Account, Symbol } from "../types";
@@ -225,5 +226,53 @@ describe("summarizeRealizedByYear", () => {
     });
 
     expect(year.year).toBe("2026");
+  });
+});
+
+describe("listRealizedSales", () => {
+  it("매도 한 건마다 평단·환율과 가격/환율 손익을 나눠 준다", () => {
+    const sales = listRealizedSales({
+      symbols,
+      accounts,
+      year: "2026",
+      trades: [
+        { id: "b", at: "2026-07-01T10:00:00+09:00", accountId: "broker", symbolId: "QLD", side: "buy", price: 100, realized: 0 },
+        {
+          id: "s",
+          at: "2026-12-01T10:00:00+09:00",
+          accountId: "broker",
+          symbolId: "QLD",
+          side: "sell",
+          price: 120,
+          realized: 200, // (120-100)×10
+          realizedKrw: 1200 * 1300 - 1_500_000, // 양도 1,560,000 − 취득 1,500,000 = 60,000
+          sold: 10,
+          costOut: 1000,
+          costOutKrw: 1_500_000,
+          rate: 1300,
+        },
+      ],
+    });
+    expect(sales).toHaveLength(1);
+    const [sale] = sales;
+    expect(sale).toMatchObject({ date: "2026-12-01", shares: 10, sellPrice: 120, averageCost: 100, buyRate: 1500, sellRate: 1300 });
+    expect(sale.returnPercent).toBeCloseTo(20);
+    expect(sale.priceEffectKrw).toBeCloseTo(260_000);
+    expect(sale.priceEffectKrw + sale.fxEffectKrw).toBeCloseTo(sale.realizedKrw);
+  });
+
+  it("다른 연도의 매도와 매수는 빼고 최신순으로 정렬한다", () => {
+    const base = { accountId: "broker", symbolId: "QLD", side: "sell" as const, price: 1, realized: 0, sold: 1, costOut: 1 };
+    const sales = listRealizedSales({
+      symbols,
+      accounts,
+      year: "2026",
+      trades: [
+        { ...base, id: "old", at: "2025-12-31T10:00:00+09:00" },
+        { ...base, id: "a", at: "2026-01-02T10:00:00+09:00" },
+        { ...base, id: "c", at: "2026-03-02T10:00:00+09:00" },
+      ],
+    });
+    expect(sales.map((s) => s.id)).toEqual(["c", "a"]);
   });
 });

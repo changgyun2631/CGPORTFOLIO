@@ -10,7 +10,7 @@ import { positionValuesAsOf, qqqExposureAt, summarizeQqqExposure } from "@/lib/d
 import { analyzeSeries, cashflowAdjustedDrawdown, filterSnapshots } from "@/lib/domain/metrics";
 import { expandHoldings, groupBySector } from "@/lib/domain/lookthrough";
 import { annotateTradesWithRealized, buildHoldingStart, buildPortfolio, summarizeAccounts } from "@/lib/domain/portfolio";
-import { summarizeRealizedByYear } from "@/lib/domain/realized-tax";
+import { listRealizedSales, summarizeRealizedByYear } from "@/lib/domain/realized-tax";
 import type { PointInTime } from "@/lib/domain/weekly-report";
 
 import {
@@ -188,6 +188,20 @@ export const loadRealizedByYear = cache(async () => {
     fee: feeById.get(trade.id) ?? 0,
   }));
   return summarizeRealizedByYear({ trades, symbols, accounts, fxRateAt });
+});
+
+/** 그 해 매도를 한 건씩 — 평단·환율·가격 손익/환율 손익까지. */
+export const loadRealizedSales = cache(async (year: string) => {
+  const { transactions, symbols, accounts, fxRateAt } = await loadPortfolio();
+  const feeById = new Map(transactions.map((tx) => [tx.id, tx.fee ?? 0]));
+  const currencyById = new Map(symbols.map((s) => [s.id, s.currency]));
+  const rateFor = (tx: { symbolId: string; at: string }) =>
+    currencyById.get(tx.symbolId) === "USD" ? fxRateAt(tx.at.slice(0, 10)) : 1;
+  const trades = annotateTradesWithRealized(transactions, rateFor).map((trade) => ({
+    ...trade,
+    fee: feeById.get(trade.id) ?? 0,
+  }));
+  return listRealizedSales({ trades, symbols, accounts, year });
 });
 
 /** 최근 입출금 내역. */

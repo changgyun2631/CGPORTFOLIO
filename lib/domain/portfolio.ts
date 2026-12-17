@@ -110,7 +110,18 @@ const EPSILON = 1e-9;
  *   기준과 원화 기준, 매수는 항상 0), 이체·분할이면 `null`(화면에 매매
  *   타점으로 안 보여줄 거래라는 뜻).
  */
-function stepPosition(position: Position, tx: Transaction, rate = 1): { realized: number; realizedKrw: number } | null {
+type StepResult = {
+  realized: number;
+  realizedKrw: number;
+  /** 매도에만: 실제로 판 수량(보유보다 많이 팔면 보유분까지) */
+  sold?: number;
+  /** 매도에만: 판 수량의 원가(종목 통화, 매수 수수료 포함) */
+  costOut?: number;
+  /** 매도에만: 판 수량의 원가를 매수일 환율로 쌓은 원화 금액 */
+  costOutKrw?: number;
+};
+
+function stepPosition(position: Position, tx: Transaction, rate = 1): StepResult | null {
   const fee = tx.fee ?? 0;
   const action = tx.action ?? "trade";
   const costKrw = position.costBasisKrw ?? 0;
@@ -149,7 +160,7 @@ function stepPosition(position: Position, tx: Transaction, rate = 1): { realized
     position.costBasisKrw = 0;
     position.averagePrice = 0;
   }
-  return action === "trade" ? { realized, realizedKrw } : null;
+  return action === "trade" ? { realized, realizedKrw, sold, costOut, costOutKrw } : null;
 }
 
 /**
@@ -242,6 +253,12 @@ export type AnnotatedTrade = {
    * `rateFor`를 넘겼을 때만 채워진다.
    */
   realizedKrw?: number;
+  /** 매도에만: 실제로 판 수량과 그 원가(종목 통화). 평단 = costOut / sold. */
+  sold?: number;
+  costOut?: number;
+  /** 매도에만, `rateFor`를 넘겼을 때: 판 수량의 매수일 환율 원화 원가와 매도일 환율 */
+  costOutKrw?: number;
+  rate?: number;
 };
 
 /**
@@ -267,7 +284,8 @@ export function annotateTradesWithRealized(
       byKey.get(key) ??
       ({ symbolId: tx.symbolId, accountId: tx.accountId, shares: 0, averagePrice: 0, costBasis: 0, realized: 0 } satisfies Position);
 
-    const step = stepPosition(position, tx, rateFor ? rateFor(tx) : 1);
+    const rate = rateFor ? rateFor(tx) : 1;
+    const step = stepPosition(position, tx, rate);
     byKey.set(key, position);
 
     if (step !== null) {
@@ -281,6 +299,8 @@ export function annotateTradesWithRealized(
         price: tx.price,
         realized: step.realized,
         ...(rateFor ? { realizedKrw: step.realizedKrw } : {}),
+        ...(step.sold !== undefined ? { sold: step.sold, costOut: step.costOut } : {}),
+        ...(step.sold !== undefined && rateFor ? { costOutKrw: step.costOutKrw, rate } : {}),
       });
     }
   }
